@@ -1,0 +1,10 @@
+##fileformat=VCFv4.2
+##reference=GRCh38
+##INFO=<ID=DP,Number=1,Type=Integer,Description="Total read depth">
+##INFO=<ID=AF,Number=A,Type=Float,Description="Allele Frequency">
+#CHROM	POS	ID	REF	ALT	QUAL	FILTER	INFO
+chr7	140753336	rs113488022	A	T	99.0	PASS	DP=120;AF=0.42
+chr17	7675088	rs28934576	C	T	85.5	PASS	DP=95;AF=0.38
+chr12	25245350	.	C	A	15.0	LowQual	DP=40;AF=0.10
+chr3	179234297	.	A	G	60.0	PASS	DP=5;AF=0.20
+chr1	114713909	.	G	T	72.0	PASS	AF=0.31
