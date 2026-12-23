@@ -4,6 +4,6 @@ A Python CLI and MCP server for filtering VCF variants and annotating cancer gen
 
 ## Progress
 - [x] Phase 1: VCF parser, data models, and unit tests
-- [ ] Phase 2: Ensembl VEP client and SQLite cache
+- [x] Phase 2: Ensembl VEP client and SQLite cache
 - [ ] Phase 3: Priority scoring, CLI, and plots
 - [ ] Phase 4: MCP server and agent guardrails
