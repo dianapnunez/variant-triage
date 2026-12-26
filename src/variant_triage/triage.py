@@ -1,6 +1,7 @@
 """Heuristic variant prioritization and triage tiering for annotated VCF calls."""
 
 from dataclasses import dataclass
+
 from variant_triage.models import Variant
 
 HIGH_IMPACT_CONSEQUENCES = {
@@ -19,6 +20,18 @@ MODERATE_IMPACT_CONSEQUENCES = {
     "protein_altering_variant",
 }
 
+PATHOGENIC_TERMS = {"pathogenic", "likely_pathogenic"}
+BENIGN_TERMS = {"benign", "likely_benign"}
+GNOMAD_FREQ_KEYS = ("gnomade", "gnomadg", "gnomad", "af")
+
+
+@dataclass(frozen=True)
+class ClinicalEvidence:
+    """Extracted ClinVar and gnomAD population evidence from VEP colocated variants."""
+
+    clin_sig: tuple[str, ...] = ()
+    gnomad_af: float | None = None
+
 
 @dataclass(frozen=True)
 class TriagedVariant:
@@ -30,6 +43,7 @@ class TriagedVariant:
     score: int
     tier: str
     rationale: str
+    evidence: ClinicalEvidence = ClinicalEvidence()
 
     def to_dict(self) -> dict[str, object]:
         """Serialize the triaged variant record into a JSON-compatible dictionary.
@@ -43,6 +57,8 @@ class TriagedVariant:
             "alt": self.variant.alt,
             "genes": list(self.genes),
             "consequence": self.consequence,
+            "clin_sig": list(self.evidence.clin_sig),
+            "gnomad_af": self.evidence.gnomad_af,
             "depth": self.variant.depth,
             "allele_freq": self.variant.allele_freq,
             "score": self.score,
@@ -103,23 +119,23 @@ class VariantTriager:
         """
         consequence = str(vep_data.get("most_severe_consequence", "unknown"))
         genes = self._extract_genes(vep_data)
+        evidence = self._extract_clinical_evidence(vep_data, variant.alt)
 
         impact_pts = self._score_consequence(consequence)
         af_pts = self._score_allele_freq(variant.allele_freq)
         dp_pts = self._score_depth(variant.depth)
-        total_score = impact_pts + af_pts + dp_pts
+        clinvar_pts = self._score_clinvar(evidence.clin_sig)
+        gnomad_pts = self._score_gnomad(evidence.gnomad_af)
 
-        if total_score >= self.high_threshold:
-            tier = "HIGH"
-        elif total_score >= self.moderate_threshold:
-            tier = "MODERATE"
-        else:
-            tier = "LOW"
-
+        total_score = max(0, impact_pts + af_pts + dp_pts + clinvar_pts + gnomad_pts)
+        tier = self._assign_tier(total_score)
+        clin_label = ",".join(evidence.clin_sig) if evidence.clin_sig else "none"
         rationale = (
             f"consequence={consequence} ({impact_pts}pts), "
             f"AF={variant.allele_freq} ({af_pts}pts), "
-            f"DP={variant.depth} ({dp_pts}pts)"
+            f"DP={variant.depth} ({dp_pts}pts), "
+            f"ClinVar={clin_label} ({clinvar_pts:+d}pts), "
+            f"gnomAD={evidence.gnomad_af} ({gnomad_pts:+d}pts)"
         )
         return TriagedVariant(
             variant=variant,
@@ -128,7 +144,20 @@ class VariantTriager:
             score=total_score,
             tier=tier,
             rationale=rationale,
+            evidence=evidence,
         )
+
+    def _assign_tier(self, score: int) -> str:
+        """Map a numeric triage score to HIGH, MODERATE, or LOW priority.
+
+        @param score: computed integer priority score
+        @return: triage tier string
+        """
+        if score >= self.high_threshold:
+            return "HIGH"
+        if score >= self.moderate_threshold:
+            return "MODERATE"
+        return "LOW"
 
     @staticmethod
     def _extract_genes(vep_data: dict) -> tuple[str, ...]:
@@ -145,6 +174,54 @@ class VariantTriager:
         }
         return tuple(sorted(symbols))
 
+    @classmethod
+    def _extract_clinical_evidence(cls, vep_data: dict, alt: str) -> ClinicalEvidence:
+        """Extract ClinVar significance and maximum gnomAD AF from colocated variants.
+
+        @param vep_data: decoded Ensembl VEP response dictionary
+        @param alt: alternate allele string to match in VEP frequency maps
+        @return: ClinicalEvidence containing sorted ClinVar terms and max gnomAD AF
+        """
+        colocated = vep_data.get("colocated_variants", [])
+        if not isinstance(colocated, list):
+            return ClinicalEvidence()
+
+        clin_terms: set[str] = set()
+        max_af: float | None = None
+        for entry in colocated:
+            if not isinstance(entry, dict):
+                continue
+            raw_sig = entry.get("clin_sig", [])
+            if isinstance(raw_sig, list):
+                clin_terms.update(str(term).lower() for term in raw_sig if term)
+            entry_af = cls._extract_entry_gnomad_af(entry, alt)
+            if entry_af is not None and (max_af is None or entry_af > max_af):
+                max_af = entry_af
+
+        return ClinicalEvidence(clin_sig=tuple(sorted(clin_terms)), gnomad_af=max_af)
+
+    @staticmethod
+    def _extract_entry_gnomad_af(entry: dict, alt: str) -> float | None:
+        """Extract the highest gnomAD/population allele frequency for an allele.
+
+        @param entry: single colocated_variants dictionary from Ensembl VEP
+        @param alt: alternate allele string
+        @return: maximum population allele frequency float, or None if unavailable
+        """
+        frequencies = entry.get("frequencies", {})
+        if not isinstance(frequencies, dict):
+            return None
+        allele_freqs = frequencies.get(alt) or frequencies.get(alt.upper())
+        if not isinstance(allele_freqs, dict):
+            return None
+
+        values: list[float] = []
+        for key in GNOMAD_FREQ_KEYS:
+            raw_val = allele_freqs.get(key)
+            if isinstance(raw_val, (int, float)):
+                values.append(float(raw_val))
+        return max(values) if values else None
+
     @staticmethod
     def _score_consequence(consequence: str) -> int:
         """Assign severity points based on the VEP most severe consequence term.
@@ -160,7 +237,7 @@ class VariantTriager:
 
     @staticmethod
     def _score_allele_freq(allele_freq: float | None) -> int:
-        """Assign evidence points based on variant allele frequency (AF).
+        """Assign evidence points based on somatic variant allele frequency (AF).
 
         @param allele_freq: variant allele frequency between 0.0 and 1.0, or None
         @return: integer weight (20, 10, or 5)
@@ -187,3 +264,32 @@ class VariantTriager:
         if depth >= 20:
             return 10
         return 5
+
+    @staticmethod
+    def _score_clinvar(clin_sig: tuple[str, ...]) -> int:
+        """Adjust score based on ClinVar clinical significance annotations.
+
+        @param clin_sig: normalized lowercase ClinVar significance terms
+        @return: positive boost for pathogenic terms or penalty for benign terms
+        """
+        terms = set(clin_sig)
+        if terms & PATHOGENIC_TERMS:
+            return 25
+        if terms & BENIGN_TERMS:
+            return -30
+        return 0
+
+    @staticmethod
+    def _score_gnomad(gnomad_af: float | None) -> int:
+        """Adjust score based on gnomAD germline population allele frequency.
+
+        @param gnomad_af: maximum gnomAD allele frequency, or None if absent
+        @return: penalty for common polymorphisms or slight boost for novel/rare variants
+        """
+        if gnomad_af is None or gnomad_af < 0.0001:
+            return 5
+        if gnomad_af >= 0.01:
+            return -40
+        if gnomad_af >= 0.001:
+            return -15
+        return 0
