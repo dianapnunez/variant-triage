@@ -73,7 +73,7 @@ def format_table(ranked: Sequence[TriagedVariant]) -> str:
     if not ranked:
         return "No variants passed filtering criteria."
 
-    headers = ("TIER", "SCORE", "LOCUS", "CHANGE", "GENES", "CONSEQUENCE")
+    headers = ("TIER", "SCORE", "LOCUS", "CHANGE", "GENES", "CONSEQUENCE", "CLINVAR", "GNOMAD_AF")
     rows = [
         (
             item.tier,
@@ -82,6 +82,8 @@ def format_table(ranked: Sequence[TriagedVariant]) -> str:
             f"{item.variant.ref}>{item.variant.alt}",
             ",".join(item.genes) if item.genes else "-",
             item.consequence,
+            ",".join(item.evidence.clin_sig) if item.evidence.clin_sig else "-",
+            f"{item.evidence.gnomad_af:.5g}" if item.evidence.gnomad_af is not None else "-",
         )
         for item in ranked
     ]
